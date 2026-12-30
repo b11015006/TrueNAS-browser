@@ -2,7 +2,7 @@
 
   :8001  API for the apps (Docker network "browser" only). The first app that uses a profile owns it:
          its key is needed from then on, so no app can use another app's login.
-  :8002  page and screens (noVNC) for the user, behind the portal
+  :80    page and screens (noVNC) for the user, behind the portal
 
 Chromium runs unmodified. When a site refuses it, the app is told so ("refused"); nothing here
 tries to get around that. A login lives only in its profile folder. Request headers are never
@@ -467,7 +467,7 @@ async def main():
     for d in sorted(ROOT.iterdir()):
         if d.is_dir() and NAME.fullmatch(d.name):
             ps.of(d.name, True)
-    for app, port in ((api(ps), 8001), (pages(ps), 8002)):
+    for app, port in ((api(ps), 8001), (pages(ps), 80)):
         runner = web.AppRunner(app, access_log=None)
         await runner.setup()
         await web.TCPSite(runner, "0.0.0.0", port).start()

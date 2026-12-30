@@ -8,7 +8,7 @@ services:
     restart: unless-stopped
     stop_grace_period: 40s       # Chromium writes the logins to disk
     ports:
-      - "127.0.0.1:10005:8002"   # page and screens. Never publish 8001, the API.
+      - "127.0.0.1:10005:80"   # page and screens. Never publish 8001, the API.
     networks: [browser]
     environment:
       TZ: Asia/Taipei

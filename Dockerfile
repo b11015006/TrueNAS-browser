@@ -15,8 +15,8 @@ RUN groupadd -g 568 app && useradd -u 568 -g 568 -d /tmp/home app && install -d 
 
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HOME=/tmp/home
 USER 568:568
-# 8001: API for other apps, never published. 8002: page and screens, for the portal only.
-EXPOSE 8001 8002
+# 80: page and screens, for the portal only. 8001: API for other apps, never published.
+EXPOSE 80 8001
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s --retries=3 \
     CMD ["python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/healthz', timeout=3).close()"]

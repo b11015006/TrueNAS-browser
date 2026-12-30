@@ -10,7 +10,7 @@ import time
 
 from aiohttp import ClientSession, WSServerHandshakeError, web
 
-API, WEB, SITE = "http://127.0.0.1:8001/profiles", "http://127.0.0.1:8002", "http://127.0.0.1:9000"
+API, WEB, SITE = "http://127.0.0.1:8001/profiles", "http://127.0.0.1", "http://127.0.0.1:9000"
 ROOT = tempfile.mkdtemp()
 ENV = {**os.environ, "PROFILES_DIR": ROOT, "IDLE": "6", "SCREEN_IDLE": "4"}
 
