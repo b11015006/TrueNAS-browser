@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Browser</title>
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+  body { max-width: 44rem; margin: 2rem auto; padding: 0 1rem; line-height: 1.45; }
+  a { color: inherit; }
+  button { font: inherit; padding: .5rem .7rem; border: 1px solid #8888; border-radius: .4rem; cursor: pointer; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: .55rem .6rem .55rem 0; border-bottom: 1px solid #8884; vertical-align: top; }
+  small { opacity: .75; display: block; overflow-wrap: anywhere; }
+  #msg { min-height: 1.5em; }
+</style>
+</head>
+<body>
+<main>
+<p><a href="/">NAS apps</a></p>
+<h1>Browser</h1>
+<p>A separate Chromium for each app that needs one. Open a screen to sign in to the app's website. The app's checks pause until the screen closes, after 15 minutes at the latest.</p>
+<p id="msg" role="status"></p>
+<table>
+  <thead><tr><th scope="col">App</th><th scope="col">Chromium</th><th scope="col">Screen</th></tr></thead>
+  <tbody id="rows"></tbody>
+</table>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
+let last = "";
+async function load() {
+  try {
+    const r = await fetch("state");
+    if (!r.ok) throw 0;
+    const t = await r.text();
+    $("msg").textContent = "";
+    if (t === last) return;
+    last = t;
+    const focus = document.activeElement?.id, ps = JSON.parse(t);
+    $("rows").replaceChildren(...ps.map(p => {
+      const td = el("td");
+      if (p.screen) td.append(el("a", { href: `screen/${p.name}/vnc.html?autoconnect=1&resize=scale&path=ws`, target: "_blank", rel: "noopener", textContent: "Go to the screen" }), " ");
+      td.append(el("button", { type: "button", id: "b-" + p.name, textContent: p.opening ? "Close" : "Open", ariaLabel: `${p.opening ? "Close" : "Open"} the screen of ${p.name}`,
+        onclick: async () => { await fetch("state/" + p.name, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ open: !p.opening }) }).catch(() => {}); load(); } }));
+      return el("tr", {}, el("td", {}, p.name, el("small", { textContent: p.url || "" })), el("td", { textContent: p.running ? "Running" : "Stopped until needed" }), td);
+    }));
+    if (!ps.length) $("rows").append(el("tr", {}, el("td", { colSpan: 3, textContent: "No app has used it yet." })));
+    if (focus && document.activeElement?.id !== focus) $(focus)?.focus();
+  } catch { last = ""; $("msg").textContent = "Can't reach the browser app. Trying again."; }
+}
+load(); setInterval(() => { if (!document.hidden) load(); }, 2000);
+</script>
+</body>
+</html>

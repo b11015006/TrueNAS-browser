@@ -1,0 +1,31 @@
+# Headed Chromium for the other apps. The user reaches it through TrueNAS-Portal, at /browser/.
+# Install it before the apps that use it: it creates the Docker network "browser" they join.
+# Create ${JUPITER}/apps/browser/profiles first, owned by apps (568), mode 700.
+services:
+  browser:
+    image: ghcr.io/b11015006/truenas-browser:latest
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 40s       # Chromium writes the logins to disk
+    ports:
+      - "127.0.0.1:10005:8002"   # page and screens. Never publish 8001, the API.
+    networks: [browser]
+    environment:
+      TZ: Asia/Taipei
+    mem_limit: 3g                # one signed-in site took 0.3 to 1.6 GB
+    shm_size: 1g
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs: [/tmp]
+    volumes:
+      - type: bind               # one folder per app; they hold logins, so mount this nowhere else
+        source: ${JUPITER:-/mnt/pool1/Jupiter}/apps/browser/profiles
+        target: /profiles
+        bind:
+          create_host_path: false
+
+networks:
+  browser:
+    name: browser

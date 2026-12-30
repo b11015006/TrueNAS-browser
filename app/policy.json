@@ -1,0 +1,7 @@
+{
+  "URLBlocklist": ["file://*"],
+  "PasswordManagerEnabled": false,
+  "DefaultNotificationsSetting": 2,
+  "DownloadRestrictions": 3,
+  "MetricsReportingEnabled": false
+}
