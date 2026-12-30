@@ -14,7 +14,10 @@ that page is the only way to see or use one.
   owner is still trusted with that login.
 - **No disguise.** When a site's bot check refuses Chromium the app gets `refused`. Nothing here tries
   to get around it.
+- **A screen is just a remote screen.** This app doesn't know what the user does there. It closes on
+  "Close" or after 15 minutes without mouse or keyboard input. Until then the app's captures answer `paused`.
 - Chromium starts when an app needs it and closes after 15 idle minutes.
+- "Remove" on the page deletes a profile and its logins. An app that is still installed gets a new one.
 
 ## API, for apps on the Docker network `browser`
 
@@ -22,8 +25,8 @@ that page is the only way to see or use one.
 
 | Call | |
 |---|---|
-| `POST /profiles/<name>` | `{url, until: {match, params}}`: what the user's screen opens, and when they are done: a request that starts with `match` and has all `params` |
-| `GET /profiles/<name>` | `{running, opening, screen, last_screen}`; `last_screen`: `done`, `timeout`, `closed` or `error` |
+| `POST /profiles/<name>` | `{url}`: the page the user's screen starts with |
+| `GET /profiles/<name>` | `{running, opening, screen}` |
 | `POST /profiles/<name>/capture` | opens `url` and returns the first GET reply that starts with `match` and has the parameters in `query` |
 
 `capture` also takes `fields` (top-level JSON fields to return), `refused_header` and `refused_status`

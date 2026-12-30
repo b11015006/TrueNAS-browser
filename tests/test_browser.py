@@ -12,7 +12,7 @@ from aiohttp import ClientSession, WSServerHandshakeError, web
 
 API, WEB, SITE = "http://127.0.0.1:8001/profiles", "http://127.0.0.1:8002", "http://127.0.0.1:9000"
 ROOT = tempfile.mkdtemp()
-ENV = {**os.environ, "PROFILES_DIR": ROOT, "IDLE": "6"}
+ENV = {**os.environ, "PROFILES_DIR": ROOT, "IDLE": "6", "SCREEN_IDLE": "4"}
 
 
 def ok(what, cond):
@@ -78,7 +78,7 @@ async def main():
 
             V = WEB + "/screen/one/"
             ok("screen closed by default", (await get(V + "vnc.html"))[0] == 404)
-            await post(API + "/one", {"url": SITE + "/page/x", "until": {"match": SITE + "/api", "params": ["user"]}})
+            await post(API + "/one", {"url": SITE + "/page/login"})
             await post(WEB + "/state/one", {"open": True})
             async def is_open(): return (await st("one"))["screen"] and (await get(V + "vnc.html"))[0] == 200
             await until("screen opens", is_open)
@@ -90,15 +90,26 @@ async def main():
                 ok("screen works", (await w.receive(timeout=5)).data.startswith(b"RFB "))
             await post(WEB + "/state/one", {"open": False})
             async def closed(): return not (await st("one"))["opening"]
-            await until("closed from the page", closed); ok("reported as closed", (await st("one"))["last_screen"] == "closed")
-            await post(API + "/one", {"url": SITE + "/page/user", "until": {"match": SITE + "/api", "params": ["user"]}})
-            await post(WEB + "/state/one", {"open": True})
-            await until("closes by itself when done", closed, 25); ok("reported as done", (await st("one"))["last_screen"] == "done")
+            await until("closed from the page", closed)
+            await post(WEB + "/state/one", {"open": True}); await until("opens again", is_open)
+            async with h.ws_connect(V + "ws", headers={"Origin": WEB}, protocols=("binary",)) as w:
+                for d in (b"RFB 003.008\n", b"\x01", b"\x01"): await w.receive(timeout=5); await w.send_bytes(d)
+                for i in range(6): await w.send_bytes(b"\x05\x00\x00\x10\x00" + bytes([i])); await asyncio.sleep(1)
+                ok("input keeps it open", await is_open())
+                async def quiet():
+                    if await closed(): return True
+                    await w.send_bytes(b"\x03\x01" + bytes(8))                          # what noVNC sends all the time by itself
+                await until("closes without input, though connected", quiet, 9)
+            async with h.get("http://127.0.0.1:9222/json/list") as r:
+                ok("no pages left open", [t["url"] for t in await r.json() if t["type"] == "page"] == ["about:blank"])
 
             async def idle(): return not any([(await st(n))["running"] for n in ("one", "two", "three")])
             await until("Chromium closed when idle", idle, 25)
             ok("starts again with the login", (await cap("one", "x"))["json"]["cookie"])
             ok("page lists the profiles", [p["name"] for p in json.loads((await get(WEB + "/state"))[1])] == ["one", "three", "two"] and "Browser" in (await get(WEB + "/"))[1])
+            async with h.delete(WEB + "/state/one") as r: ok("removed", r.status == 200)
+            ok("profile deleted, others kept", sorted(os.listdir(ROOT)) == ["three", "three.json", "two", "two.json"])
+            ok("the app starts over without the login", (await cap("one", "x"))["json"]["cookie"] is False and (await cap("two", "x"))["result"] == "ok")
             app.send_signal(signal.SIGTERM)
             ok("clean shutdown", await asyncio.to_thread(app.wait, 25) == 0)
             print("ALL PASSED")

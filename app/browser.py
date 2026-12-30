@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import re
+import shutil
 import signal
 import time
 from pathlib import Path
@@ -25,7 +26,7 @@ from aiohttp import ClientSession, WSMsgType, web
 log = logging.getLogger("browser")
 ROOT = Path(os.environ.get("PROFILES_DIR", "/profiles"))
 IDLE = float(os.environ.get("IDLE", 900))                    # s without use: Chromium is closed
-SCREEN_WAIT = float(os.environ.get("SCREEN_WAIT", 900))      # s: a screen closes by itself
+SCREEN_IDLE = float(os.environ.get("SCREEN_IDLE", 900))      # s without mouse or keyboard input: a screen is closed
 W, H = 1280, 800
 NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,31}")
 PAGE = Path(__file__).with_name("index.html")
@@ -64,22 +65,23 @@ def params(url):
 
 class Profile:
     def __init__(self, name, slot):
-        self.name, self.dir, self.meta = name, ROOT / name, ROOT / f"{name}.json"
+        self.slot, self.name, self.dir, self.meta = slot, name, ROOT / name, ROOT / f"{name}.json"
         self.display, self.cdp, self.vncport = f":{10 + slot}", 9222 + slot, 5900 + slot
         self.lock = asyncio.Lock()                           # one page at a time
         self.procs, self.chrome, self.http, self.ws = [], None, None, None
         self.n, self.replies, self.events = 0, {}, {}
         self.used = time.monotonic()
         self.task = self.vnc = None                          # while a screen is open
-        self.last_screen = None                              # done | timeout | closed | error
+        self.input = 0                                       # when the user last did something on the screen
+        self.gone = False
         try:
-            self.info = json.loads(self.meta.read_text())    # {owner: key hash, url, until: when a screen is done}
+            self.info = json.loads(self.meta.read_text())    # {owner: key hash, url: what a screen opens}
         except FileNotFoundError:
             self.info = {}
 
     def status(self):
         return {"name": self.name, "running": self.running(), "opening": self.task is not None, "screen": self.vnc is not None,
-                "last_screen": self.last_screen, "url": self.info.get("url")}
+                "url": self.info.get("url")}
 
     def save(self, **kw):
         self.info.update(kw)
@@ -159,11 +161,12 @@ class Profile:
             raise RuntimeError(f"{method}: {d['error'].get('message')}")
         return d["result"]
 
-    async def open(self, url, background):
+    async def open(self, url, background, watch=True):
         t = (await self.call("Target.createTarget", url="about:blank", background=background))["targetId"]
         s = (await self.call("Target.attachToTarget", targetId=t, flatten=True))["sessionId"]
-        self.events[s] = asyncio.Queue()
-        await self.call("Network.enable", s)
+        if watch:
+            self.events[s] = asyncio.Queue()
+            await self.call("Network.enable", s)
         await self.call("Page.navigate", s, url=url)
         return t, s
 
@@ -180,6 +183,8 @@ class Profile:
         if self.task:
             return {"result": "paused"}
         async with self.lock:
+            if self.gone:
+                raise RuntimeError("profile removed")
             self.used = time.monotonic()
             await self.start()
             t, s = await self.open(q["url"], True)
@@ -229,43 +234,59 @@ class Profile:
             self.task = asyncio.create_task(self.screen())
 
     async def screen(self):
-        t = s = vnc = None
-        self.last_screen = None
+        vnc = None
         try:
             async with self.lock:                            # wait for a running capture
+                if self.gone:
+                    return
                 await self.start()
                 vnc = await spawn("x11vnc", "-display", self.display, "-localhost", "-rfbport", str(self.vncport), "-nopw",
                                   "-forever", "-shared", "-quiet", "-noxdamage")
                 await wait_port(self.vncport, "x11vnc", vnc)
-                t, s = await self.open(self.info.get("url") or "about:blank", False)
+                await self.open(self.info.get("url") or "about:blank", False, watch=False)
+                self.input = time.monotonic()
                 self.vnc = vnc                               # from here on the screen counts as open
                 log.info("%s: screen open", self.name)
-                until, stop = self.info.get("until"), time.monotonic() + SCREEN_WAIT
-                while (left := stop - time.monotonic()) > 0:
-                    try:
-                        e = await asyncio.wait_for(self.events[s].get(), left)
-                    except asyncio.TimeoutError:
-                        break
-                    if until and e["method"] == "Network.requestWillBeSent":
-                        u = e["params"]["request"]["url"]
-                        if u.startswith(until["match"]) and set(until["params"]) <= set(params(u)):
-                            await asyncio.sleep(8)           # let the page store its session
-                            self.last_screen = "done"
-                            return
-                self.last_screen = "timeout"
+                while self.running() and vnc.returncode is None and time.monotonic() - self.input < SCREEN_IDLE:
+                    await asyncio.sleep(min(1, SCREEN_IDLE / 5))
         except asyncio.CancelledError:
-            self.last_screen = "closed"
+            pass
         except Exception:
-            self.last_screen = "error"
             log.exception("%s: screen failed", self.name)
         finally:
             self.vnc = None
-            await end(vnc)
-            if t:
-                await self.close(t, s)
+            if vnc and vnc.returncode is None:
+                vnc.kill()                                   # nothing to save
+                await vnc.wait()
+            await self.clear()
             self.used = time.monotonic()
             self.task = None
-            log.info("%s: screen %s", self.name, self.last_screen)
+            log.info("%s: screen closed", self.name)
+
+    async def clear(self):
+        """Close whatever pages the user left open."""
+        if not self.running():
+            return
+        try:
+            old = [t["targetId"] for t in (await self.call("Target.getTargets"))["targetInfos"] if t["type"] == "page"]
+            await self.call("Target.createTarget", url="about:blank")     # without any page Chromium would exit
+            for t in old:
+                await self.call("Target.closeTarget", targetId=t)
+        except (RuntimeError, OSError, asyncio.TimeoutError):
+            pass
+
+    async def remove(self):
+        self.gone = True
+        if self.task:
+            self.task.cancel()
+        async with self.lock:
+            await self.stop()
+            await asyncio.to_thread(shutil.rmtree, self.dir, True)
+            await asyncio.to_thread(shutil.rmtree, f"/tmp/cache-{self.name}", True)
+            self.meta.unlink(missing_ok=True)
+            if self.dir.exists():
+                raise RuntimeError("could not delete the profile")
+        log.info("%s: removed", self.name)
 
 
 class Profiles(dict):
@@ -275,7 +296,8 @@ class Profiles(dict):
         if name not in self:
             if not create:
                 raise web.HTTPNotFound(text="no such profile")
-            self[name] = Profile(name, len(self))
+            used = {p.slot for p in self.values()}
+            self[name] = Profile(name, next(i for i in range(len(self) + 1) if i not in used))
         return self[name]
 
     async def tidy(self):
@@ -350,13 +372,12 @@ def api(ps):
 
     @r.post("/profiles/{name}")
     async def describe(q):
-        """What the user's screen opens, and which request shows that they are done there."""
+        """Which page the user's screen starts with."""
         d = await body(q)
-        u = d.get("until")
-        if not is_url(d.get("url")) or u is not None and not (isinstance(u, dict) and is_url(u.get("match")) and is_list(u.get("params"), str)):
-            raise web.HTTPBadRequest(text="bad profile description")
+        if not is_url(d.get("url")):
+            raise web.HTTPBadRequest(text="url: an http(s) address")
         p = mine(q)
-        p.save(url=d["url"], until=u)
+        p.save(url=d["url"])
         return web.json_response(p.status())
 
     app = web.Application()
@@ -385,6 +406,13 @@ def pages(ps):
             p.task.cancel()
         return web.json_response({"ok": True})
 
+    @r.delete("/state/{name}")
+    async def remove(q):
+        p = ps.of(q.match_info["name"])
+        await p.remove()
+        ps.pop(p.name, None)
+        return web.json_response({"ok": True})
+
     @r.get("/screen/{name}/ws")
     async def ws(q):
         p = ps.of(q.match_info["name"])
@@ -404,6 +432,8 @@ def pages(ps):
             async for m in w:
                 if m.type != WSMsgType.BINARY:
                     break
+                if m.data[:1] in (b"\x04", b"\x05", b"\xff"):   # key, pointer, extended key; noVNC sends one message at a time
+                    p.input = time.monotonic()
                 writer.write(m.data)
                 await writer.drain()
         except ConnectionError:

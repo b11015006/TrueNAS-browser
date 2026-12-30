@@ -12,6 +12,9 @@
   table { width: 100%; border-collapse: collapse; }
   th, td { text-align: left; padding: .55rem .6rem .55rem 0; border-bottom: 1px solid #8884; vertical-align: top; }
   small { opacity: .75; display: block; overflow-wrap: anywhere; }
+  .act { display: flex; gap: .5rem; flex-wrap: wrap; align-items: center; }
+  dialog { max-width: 26rem; border: 1px solid #8888; border-radius: .6rem; }
+  dialog form { display: flex; gap: .5rem; justify-content: end; }
   #msg { min-height: 1.5em; }
 </style>
 </head>
@@ -19,17 +22,35 @@
 <main>
 <p><a href="/">NAS apps</a></p>
 <h1>Browser</h1>
-<p>A separate Chromium for each app that needs one. Open a screen to sign in to the app's website. The app's checks pause until the screen closes, after 15 minutes at the latest.</p>
+<p>One Chromium per app. While its screen is open, the app itself can't use it. A screen closes after 15 minutes without mouse or keyboard input.</p>
 <p id="msg" role="status"></p>
 <table>
   <thead><tr><th scope="col">App</th><th scope="col">Chromium</th><th scope="col">Screen</th></tr></thead>
   <tbody id="rows"></tbody>
 </table>
+<dialog id="ask" aria-labelledby="ask-t">
+  <h2 id="ask-t"></h2>
+  <p>This deletes its profile, with every login in it. If the app is still installed, it starts over with an empty one.</p>
+  <form method="dialog"><button value="">Cancel</button><button value="yes">Remove</button></form>
+</dialog>
 </main>
 <script>
 const $ = id => document.getElementById(id);
 const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids); return e; };
 let last = "";
+const send = async (method, name, d) => {
+  let err = "";
+  try { const r = await fetch("state/" + name, { method, headers: { "Content-Type": "application/json" }, body: d && JSON.stringify(d) }); if (!r.ok) err = "That didn't work."; } catch { err = "Can't reach the browser app."; }
+  await load();
+  if (err) $("msg").textContent = err;
+};
+function ask(name) {
+  const d = $("ask");
+  $("ask-t").textContent = `Remove ${name}?`;
+  d.returnValue = "";
+  d.onclose = () => { if (d.returnValue === "yes") send("DELETE", name); };
+  d.showModal();
+}
 async function load() {
   try {
     const r = await fetch("state");
@@ -40,11 +61,12 @@ async function load() {
     last = t;
     const focus = document.activeElement?.id, ps = JSON.parse(t);
     $("rows").replaceChildren(...ps.map(p => {
-      const td = el("td");
-      if (p.screen) td.append(el("a", { href: `screen/${p.name}/vnc.html?autoconnect=1&resize=scale&path=ws`, target: "_blank", rel: "noopener", textContent: "Go to the screen" }), " ");
+      const td = el("div", { className: "act" });
+      if (p.screen) td.append(el("a", { href: `screen/${p.name}/vnc.html?autoconnect=1&resize=scale&path=ws`, target: "_blank", rel: "noopener", textContent: "Go to the screen" }));
       td.append(el("button", { type: "button", id: "b-" + p.name, textContent: p.opening ? "Close" : "Open", ariaLabel: `${p.opening ? "Close" : "Open"} the screen of ${p.name}`,
-        onclick: async () => { await fetch("state/" + p.name, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ open: !p.opening }) }).catch(() => {}); load(); } }));
-      return el("tr", {}, el("td", {}, p.name, el("small", { textContent: p.url || "" })), el("td", { textContent: p.running ? "Running" : "Stopped until needed" }), td);
+        onclick: () => send("POST", p.name, { open: !p.opening }) }),
+        el("button", { type: "button", id: "r-" + p.name, textContent: "Remove", ariaLabel: `Remove ${p.name}`, onclick: () => ask(p.name) }));
+      return el("tr", {}, el("td", {}, p.name, el("small", { textContent: p.url || "" })), el("td", { textContent: p.running ? "Running" : "Stopped until needed" }), el("td", {}, td));
     }));
     if (!ps.length) $("rows").append(el("tr", {}, el("td", { colSpan: 3, textContent: "No app has used it yet." })));
     if (focus && document.activeElement?.id !== focus) $(focus)?.focus();
